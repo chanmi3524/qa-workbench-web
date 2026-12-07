@@ -7,11 +7,12 @@ import hmac
 from pathlib import Path
 from datetime import date, timedelta, datetime
 
-DB_PATH = Path(__file__).resolve().parent / "qa_workbench.db"
+DB_PATH = Path(os.environ.get("QA_DB_PATH", str(Path(__file__).resolve().parent / "qa_workbench.db")))
 
 def connect():
     con = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=30000")
     return con
 
 def _columns(cur, table):
@@ -146,6 +147,18 @@ def init_db():
         _add_column(cur, table, "created_by TEXT DEFAULT ''")
         _add_column(cur, table, "updated_by TEXT DEFAULT ''")
 
+    _add_column(cur, "inspections", "defect_qty REAL")
+    _add_column(cur, "inspections", "standard_rev TEXT DEFAULT ''")
+    _add_column(cur, "inspections", "serial_no TEXT DEFAULT ''")
+    _add_column(cur, "inspections", "equipment_id TEXT DEFAULT ''")
+    _add_column(cur, "audit_log", "private_owner INTEGER")
+    # Conservatively hide all legacy schedule audit entries from other users.
+    cur.execute("UPDATE audit_log SET private_owner=COALESCE(user_id,-1) WHERE entity_type='일정' AND private_owner IS NULL")
+    cur.executescript("""
+    CREATE TABLE IF NOT EXISTS standards(item_code TEXT NOT NULL, rev TEXT NOT NULL, rules_json TEXT NOT NULL, PRIMARY KEY(item_code,rev));
+    CREATE TABLE IF NOT EXISTS equipment(code TEXT PRIMARY KEY, name TEXT NOT NULL, serial TEXT, calibrated TEXT, due TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS defect_history(id INTEGER PRIMARY KEY AUTOINCREMENT, defect_id INTEGER NOT NULL, created_at TEXT, actor TEXT, status TEXT, action TEXT);
+    """)
     # Legacy tasks become shared/public.
     cur.execute("UPDATE tasks SET visibility='public' WHERE visibility IS NULL OR visibility=''")
 
@@ -212,10 +225,11 @@ def _hash_password(password, salt=None):
 def create_user(username, display_name, password):
     username = username.strip().lower()
     display_name = display_name.strip()
-    if not username or not display_name or len(password) < 4:
-        raise ValueError("아이디/이름을 입력하고 비밀번호는 4자 이상으로 설정해 주세요.")
+    if not username or not display_name or len(password) < 8:
+        raise ValueError("아이디/이름을 입력하고 비밀번호는 8자 이상으로 설정해 주세요.")
     con = connect()
     cur = con.cursor()
+    cur.execute("BEGIN IMMEDIATE")
     count = cur.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     role = "admin" if count == 0 else "user"
     try:
@@ -251,8 +265,8 @@ def change_password(user_id, old_password, new_password):
     user = fetch_one("SELECT * FROM users WHERE id=? AND active=1", (user_id,))
     if not user or not verify_user(user["username"], old_password):
         raise ValueError("현재 비밀번호가 맞지 않습니다.")
-    if len(new_password) < 4:
-        raise ValueError("새 비밀번호는 4자 이상으로 설정해 주세요.")
+    if len(new_password) < 8:
+        raise ValueError("새 비밀번호는 8자 이상으로 설정해 주세요.")
     execute("UPDATE users SET password_hash=? WHERE id=?", (_hash_password(new_password), user_id))
 
 def update_display_name(user_id, display_name):
@@ -264,11 +278,25 @@ def update_display_name(user_id, display_name):
 def log_action(user, action, entity_type, entity_id, summary):
     execute(
         """INSERT INTO audit_log(
-            created_at,user_id,username,display_name,action,entity_type,entity_id,summary
-        ) VALUES(?,?,?,?,?,?,?,?)""",
+            created_at,user_id,username,display_name,action,entity_type,entity_id,summary,private_owner
+        ) VALUES(?,?,?,?,?,?,?,?,?)""",
         (
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             user.get("id"), user.get("username"), user.get("display_name"),
-            action, entity_type, str(entity_id) if entity_id is not None else "", summary
+            action, entity_type, str(entity_id) if entity_id is not None else "", summary, user.get("id") if entity_type == "일정" else None
         )
     )
+
+
+def backup_bytes():
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "backup.db"
+        src = connect()
+        dst = sqlite3.connect(path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        return path.read_bytes()

@@ -1,13 +1,14 @@
 
 from __future__ import annotations
 import json, calendar
+from html import escape
 from datetime import date, datetime, timedelta
 import pandas as pd
 import streamlit as st
 
 from db import (
     init_db, fetch_all, fetch_one, execute,
-    create_user, verify_user, change_password, update_display_name, log_action
+    create_user, verify_user, change_password, update_display_name, log_action, get_user, backup_bytes
 )
 from services import (
     CHECK_RULES, criteria_text, judge_value, inspection_overall,
@@ -99,7 +100,7 @@ if current_user() is None:
                     else:
                         try:
                             user = create_user(username, display, p1)
-                            log_action(user, "계정 생성", "사용자", user["id"], f'{user["display_name"]} 계정 생성')
+                            log_action(user, "계정 생성", "사용자", user["id"], f'{escape(user["display_name"])} 계정 생성')
                             st.session_state.user = user
                             st.session_state.page = "대시보드"
                             st.rerun()
@@ -110,7 +111,11 @@ if current_user() is None:
                     st.rerun()
     st.stop()
 
-user = current_user()
+user = get_user(current_user()["id"])
+if not user or not user["active"]:
+    st.session_state.clear()
+    st.rerun()
+st.session_state.user = user
 
 # ---------- SIDEBAR ----------
 with st.sidebar:
@@ -130,13 +135,16 @@ with st.sidebar:
         ("◇  ERP / BOM","ERP / BOM"),
         ("☷  활동 이력","활동 이력"),
     ]
+    nav += [("검사 기준서", "검사 기준서"), ("검교정 관리", "검교정 관리"), ("제품 추적", "제품 추적"), ("통합 검색", "통합 검색")]
+    if user["role"] == "admin":
+        nav.append(("관리자 · 백업", "관리자 · 백업"))
     for label, target in nav:
         if st.button(label, key=f"nav_{target}", use_container_width=True):
             st.session_state.page = target
             st.rerun()
 
     st.markdown(
-        f'<div class="sidebar-user">{user["display_name"]}<br>@{user["username"]} · {user["role"]}</div>',
+        f'<div class="sidebar-user">{escape(user["display_name"])}<br>@{escape(user["username"])} · {user["role"]}</div>',
         unsafe_allow_html=True
     )
 
@@ -145,15 +153,15 @@ with st.sidebar:
         st.rerun()
     if st.button("↪  로그아웃", use_container_width=True):
         audit("로그아웃", "사용자", user["id"], "QA Workbench 로그아웃")
-        st.session_state.user = None
+        st.session_state.clear()
         st.rerun()
 
 # ---------- TOP BAR ----------
 st.markdown(f"""
 <div class="qa-topbar">
   <div class="qa-brand">QA Workbench</div>
-  <div class="qa-search">⌕　품번, 품명, 불량내용 등을 검색...</div>
-  <div class="qa-user-top">{user["display_name"]} · @{user["username"]}</div>
+  <div class="qa-search">통합 검색은 왼쪽 메뉴에서 이용하세요</div>
+  <div class="qa-user-top">{escape(user["display_name"])} · @{escape(user["username"])}</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -214,6 +222,12 @@ elif page == "대시보드":
     with c3: metric("불량",f"{ng}건","불합격 판정")
     with c4: metric("미종결",f"{open_def}건","조치 진행 중")
 
+    if inspections:
+        stats = pd.DataFrame(inspections)
+        stats["월"] = stats["inspection_date"].str[:7]
+        stats["불합격"] = (stats["result"] == "불합격").astype(int)
+        st.caption("월별 검사 건수 기준 불합격률 (%) — 수량 기준과 다름")
+        st.line_chart(stats.groupby("월")["불합격"].mean().mul(100))
     left,right = st.columns([3.25,1.15], gap="medium")
     with left:
         st.markdown("### 업무 달력")
@@ -260,7 +274,7 @@ elif page == "대시보드":
                         st.markdown('<div class="calendar-cell"></div>', unsafe_allow_html=True)
                     else:
                         ds = f"{year:04d}-{month:02d}-{day:02d}"
-                        body = "<br>".join(events.get(ds,[])[:4])
+                        body = "<br>".join(escape(x) for x in events.get(ds,[])[:4])
                         st.markdown(
                             f'<div class="calendar-cell"><div class="calendar-day">{day}</div>{body}</div>',
                             unsafe_allow_html=True
@@ -291,8 +305,8 @@ elif page == "대시보드":
         st.markdown("### 최근 활동")
         recent = fetch_all("""
             SELECT created_at,display_name,action,summary
-            FROM audit_log ORDER BY id DESC LIMIT 5
-        """)
+            FROM audit_log WHERE (private_owner IS NULL OR private_owner=?) ORDER BY id DESC LIMIT 5
+        """, (user["id"],))
         st.dataframe(pd.DataFrame(recent), use_container_width=True, hide_index=True, height=190)
 
 # ---------- INSPECTION ----------
@@ -326,27 +340,36 @@ elif page == "검사관리":
         qty = a.number_input("입고/생산수량", 0.0)
         sample = b.number_input("검사수량", 0.0)
 
+        serial = st.text_input("제품 S/N")
+        standards = fetch_all("SELECT * FROM standards WHERE item_code=? ORDER BY rev", (code.strip(),))
+        rev = st.selectbox("검사 기준서 개정", [r["rev"] for r in standards] or ["미등록"])
+        rules = json.loads(next(r["rules_json"] for r in standards if r["rev"] == rev)) if standards else CHECK_RULES
+        if not standards:
+            st.warning("기준서 미등록: 기본 예시 기준은 연습용이며 저장할 수 없습니다.")
+        equipment = fetch_all("SELECT * FROM equipment WHERE calibrated<=? AND due>=? ORDER BY code", (str(d),str(d)))
+        equipment_id = st.selectbox("사용 계측기", [""] + [r["code"] for r in equipment])
+        ng_qty = st.number_input("실제 불량수량", min_value=0, step=1)
+        prefix = f"ocr_{code}_{rev}_"
         up = st.file_uploader("체크시트 이미지", type=["png","jpg","jpeg"])
         if up is not None:
             st.image(up, width=380)
             if st.button("OCR 자동 인식", type="primary"):
                 txt = extract_text_tesseract(up)
-                st.session_state.ocr_values.update(best_effort_autofill(txt))
+                for k,v in best_effort_autofill(txt,rules).items():
+                    st.session_state[prefix+k] = v
                 st.success("OCR 결과를 아래에서 확인/수정해 주세요." if txt else "OCR이 읽지 못했습니다. 값을 직접 입력해 주세요.")
 
         details = []
         st.markdown("#### 인식 결과 확인 / 수정")
-        for rule in CHECK_RULES:
+        for rule in rules:
             c1,c2,c3,c4 = st.columns([2,2,2,1])
             c1.write(rule["label"])
             c2.write(criteria_text(rule))
             val = c3.text_input(
                 "측정값",
-                value=st.session_state.ocr_values.get(rule["key"],""),
-                key=f'ocr_{rule["key"]}',
+                key=prefix+rule["key"],
                 label_visibility="collapsed"
             )
-            st.session_state.ocr_values[rule["key"]] = val
             verdict = judge_value(rule,val)
             c4.write(verdict)
             details.append({
@@ -357,19 +380,23 @@ elif page == "검사관리":
         overall = inspection_overall(details)
         st.info(f"최종 판정: **{overall}**")
         note = st.text_input("특이사항")
+        confirmed = st.checkbox("측정값 및 검사 기준서를 직접 확인했습니다.")
         if st.button("검사 기록 저장", type="primary", use_container_width=True):
+            if not (standards and code.strip() and item.strip() and equipment_id and confirmed and 0 < sample <= qty and float(qty).is_integer() and float(sample).is_integer() and overall != "판정보류" and ((overall == "합격" and ng_qty == 0) or (overall == "불합격" and 0 < ng_qty <= sample))):
+                st.error("기준서·계측기·필수 정보·정수 수량·불량수량·측정값 확인이 필요합니다.")
+                st.stop()
             iid = execute("""INSERT INTO inspections(
                 inspection_date,inspection_type,item_code,item_name,supplier,lot,
-                qty,sample_qty,result,note,details_json,created_by,updated_by
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                qty,sample_qty,result,note,details_json,created_by,updated_by,defect_qty,standard_rev,serial_no,equipment_id
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 str(d),typ,code,item,supplier,lot,qty,sample,overall,note,
-                json.dumps(details,ensure_ascii=False), actor_name(), actor_name()
+                json.dumps(details,ensure_ascii=False), actor_name(), actor_name(),ng_qty,rev,serial,equipment_id
             ))
             audit("추가", "검사", iid, f"{code or item or '검사'} · {overall} 등록")
             if overall == "불합격":
                 defect_id = create_defect_from_inspection(
-                    iid, code, item, sample, details, created_by=actor_name()
+                    iid, code, item, ng_qty, details, created_by=actor_name()
                 )
                 if defect_id:
                     audit("자동 추가", "불량", defect_id, f"검사 #{iid} 불합격 자동 연계")
@@ -411,13 +438,19 @@ elif page == "불량관리":
         due = c.text_input("조치기한", value=rec["due_date"] or "")
         action = st.text_area("조치내용", value=rec["action"] or "")
         if st.button("조치사항 저장", type="primary"):
+            if status == "완료" and (user["role"] != "admin" or not action.strip()):
+                st.error("종결은 조치내용을 작성한 뒤 관리자만 가능합니다.")
+                st.stop()
             before = rec["status"]
             execute(
                 "UPDATE defects SET status=?,owner=?,due_date=?,action=?,updated_by=? WHERE id=?",
                 (status,owner,due,action,actor_name(),sid)
             )
+            execute("INSERT INTO defect_history(defect_id,created_at,actor,status,action) VALUES(?,?,?,?,?)", (sid,datetime.now().isoformat(timespec="seconds"),actor_name(),status,action))
             audit("수정", "불량", sid, f"상태 {before} → {status} / 조치내용 수정")
             st.success("저장했습니다.")
+
+        st.dataframe(pd.DataFrame(fetch_all("SELECT * FROM defect_history WHERE defect_id=? ORDER BY id DESC",(sid,))),hide_index=True)
 
 # ---------- TASK ----------
 elif page == "일정 · 할일":
@@ -482,7 +515,7 @@ elif page == "일정 · 할일":
                 st.rerun()
 
     own_rows = [r for r in rows if r.get("owner_user_id") == user["id"]]
-    public_rows = [r for r in rows if r.get("visibility") == "public"]
+    public_rows = [r for r in rows if r.get("visibility") == "public" and user["role"] == "admin"]
     manageable = {r["id"]:r for r in (own_rows + public_rows)}
     if manageable:
         st.markdown("#### 일정 수정 / 완료 / 삭제")
@@ -503,18 +536,20 @@ elif page == "일정 · 할일":
             ["공용","개인"],
             index=1 if rec.get("visibility") == "private" else 0
         )
+        new_date = st.date_input("날짜 수정",date.fromisoformat(rec["due_date"]))
+        new_time = st.time_input("시간 수정",datetime.strptime(rec.get("due_time") or "00:00","%H:%M").time())
         new_note = st.text_input("메모 수정", value=rec.get("note") or "")
         c1,c2 = st.columns(2)
         if c1.button("일정 수정 저장", type="primary", use_container_width=True):
             new_visibility = "private" if new_scope_label == "개인" else "public"
             # Public tasks can be edited by users; private tasks can only be edited by owner.
-            if rec.get("visibility") == "private" and rec.get("owner_user_id") != user["id"]:
+            if (rec.get("visibility") == "private" or new_visibility == "private") and rec.get("owner_user_id") != user["id"]:
                 st.error("다른 사용자의 개인 일정은 수정할 수 없습니다.")
             else:
                 execute(
-                    """UPDATE tasks SET title=?,status=?,visibility=?,note=?,updated_at=? WHERE id=?""",
+                    """UPDATE tasks SET title=?,status=?,visibility=?,note=?,due_date=?,due_time=?,alarm_notified=0,updated_at=? WHERE id=?""",
                     (
-                        new_title,new_status,new_visibility,new_note,
+                        new_title,new_status,new_visibility,new_note,str(new_date),new_time.strftime("%H:%M"),
                         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),selected_id
                     )
                 )
@@ -635,9 +670,9 @@ elif page == "활동 이력":
         keyword = st.text_input("내용 검색")
 
     rows = fetch_all("""
-        SELECT id,created_at,display_name,username,action,entity_type,entity_id,summary
-        FROM audit_log ORDER BY id DESC
-    """)
+        SELECT id,created_at,user_id,display_name,username,action,entity_type,entity_id,summary
+        FROM audit_log WHERE (private_owner IS NULL OR private_owner=?) ORDER BY id DESC
+    """, (user["id"],))
     if who == "내 이력":
         rows = [r for r in rows if r.get("user_id") == user["id"] or r.get("username") == user["username"]]
     if action_filter != "전체":
@@ -655,3 +690,69 @@ elif page == "활동 이력":
         "내용":r["summary"],
     } for r in rows]
     st.dataframe(pd.DataFrame(display), use_container_width=True, hide_index=True, height=650)
+
+elif page == "검사 기준서":
+    section_title("품목별 검사 기준서", "개정별 기준을 보존합니다. 기존 개정은 덮어쓰지 않습니다.")
+    st.dataframe(pd.DataFrame(fetch_all("SELECT item_code,rev FROM standards ORDER BY item_code,rev")),hide_index=True)
+    if user["role"] == "admin":
+        code = st.text_input("품번")
+        rev = st.text_input("개정번호")
+        st.caption("아래 예시를 실제 승인된 가상 과제 기준에 맞게 수정하세요.")
+        data = st.data_editor(pd.DataFrame(CHECK_RULES),num_rows="dynamic",hide_index=True)
+        if st.button("신규 개정 등록"):
+            try:
+                import math
+                rules = data.to_dict("records")
+                keys = set()
+                for r in rules:
+                    if not isinstance(r['key'],str) or not r['key'].strip() or r['key'] in keys or not isinstance(r['label'],str) or not r['label'].strip(): raise ValueError("항목 ID와 이름 확인")
+                    keys.add(r['key'])
+                    if r['kind'] == 'range':
+                        if not all(math.isfinite(float(r[k])) for k in ('min','max')) or float(r['min']) > float(r['max']): raise ValueError("범위 확인")
+                        r['min'],r['max'] = float(r['min']),float(r['max'])
+                    elif r['kind'] == 'text_ok':
+                        r.pop('min',None);r.pop('max',None)
+                    else: raise ValueError("kind는 range 또는 text_ok")
+                    r['unit'] = r['unit'] if isinstance(r.get('unit'),str) else ''
+                if not code.strip() or not rev.strip() or not rules: raise ValueError("필수 항목 누락")
+                execute("INSERT INTO standards(item_code,rev,rules_json) VALUES(?,?,?)",(code.strip(),rev.strip(),json.dumps(rules,ensure_ascii=False,allow_nan=False)))
+                audit("추가","기준서",code,rev);st.rerun()
+            except Exception as e: st.error(f"등록 실패: {e}")
+
+elif page == "검교정 관리":
+    section_title("계측기 검교정 관리")
+    rows = fetch_all("SELECT * FROM equipment ORDER BY due")
+    for r in rows:
+        days = (date.fromisoformat(r['due'])-date.today()).days
+        r['잔여일'] = days; r['상태'] = '만료' if days<0 else '임박' if days<=30 else '정상'
+    st.dataframe(pd.DataFrame(rows),hide_index=True)
+    if user['role']=='admin':
+        with st.form('equip'):
+            code=st.text_input('관리번호');name=st.text_input('장비명');serial=st.text_input('S/N')
+            cal=st.date_input('교정일');due=st.date_input('차기 교정일',date.today()+timedelta(days=365))
+            if st.form_submit_button('등록 / 갱신'):
+                if not code.strip() or not name.strip() or not cal<=date.today() or due<cal: st.error('장비 정보와 날짜를 확인하세요.')
+                else:
+                    execute('INSERT INTO equipment(code,name,serial,calibrated,due) VALUES(?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET name=excluded.name,serial=excluded.serial,calibrated=excluded.calibrated,due=excluded.due',(code.strip(),name,serial,str(cal),str(due)))
+                    audit('수정','계측기',code,'교정 정보 등록 / 갱신');st.rerun()
+
+elif page in ('제품 추적','통합 검색'):
+    section_title(page)
+    q=st.text_input('S/N 또는 LOT' if page=='제품 추적' else '품번, 품명, 불량, S/N 또는 LOT').strip()
+    if q:
+        term='%'+q+'%'
+        rows=fetch_all('SELECT * FROM inspections WHERE serial_no LIKE ? OR lot LIKE ? OR item_code LIKE ? OR item_name LIKE ? ORDER BY id DESC',(term,term,term,term)) if page=='통합 검색' else fetch_all('SELECT * FROM inspections WHERE serial_no=? OR lot=? ORDER BY id DESC',(q,q))
+        st.subheader('검사 이력');st.dataframe(pd.DataFrame(rows),hide_index=True)
+        ids={r['id'] for r in rows}
+        defects=fetch_all('SELECT * FROM defects ORDER BY id DESC')
+        st.subheader('연계 불량');st.dataframe(pd.DataFrame([r for r in defects if r['source_inspection_id'] in ids or (page=='통합 검색' and any(q.lower() in str(r[k]).lower() for k in ('item_code','item_name','issue')))]),hide_index=True)
+        if rows:
+            st.download_button('검사 이력 CSV',pd.DataFrame(rows).to_csv(index=False).encode('utf-8-sig'),'inspection_history.csv','text/csv')
+
+elif page == '관리자 · 백업':
+    if user['role']!='admin': st.stop()
+    section_title('관리자 · 백업')
+    st.warning('백업에는 개인정보 및 비밀번호 해시가 포함됩니다. 암호화된 저장소에 보관하세요.')
+    if st.button('일관된 DB 백업 생성'):
+        st.download_button('SQLite 백업 내려받기',backup_bytes(),f'qa_{datetime.now():%Y%m%d_%H%M%S}.db','application/octet-stream')
+    st.dataframe(pd.DataFrame(fetch_all('SELECT id,username,display_name,role,active FROM users')),hide_index=True)

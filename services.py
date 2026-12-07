@@ -2,6 +2,7 @@
 from __future__ import annotations
 from datetime import date, datetime, timedelta
 import re
+import math
 from db import fetch_all, fetch_one, execute
 
 CHECK_RULES = [
@@ -26,20 +27,22 @@ def criteria_text(rule):
     return "양호"
 
 def judge_value(rule, raw):
-    s = str(raw or "").strip()
+    s = str(raw if raw is not None else "").strip()
     if not s:
         return "미입력"
     if rule["kind"] == "text_ok":
-        return "합격" if ("양호" in s or "정상" in s or "ok" in s.lower()) else "확인필요"
+        return "합격" if s.lower() in {"양호", "정상", "ok"} else "불합격" if s.lower() in {"비정상", "불량", "ng", "불합격"} else "확인필요"
     try:
         v = float(s)
     except Exception:
         return "확인필요"
-    return "합격" if rule["min"] <= v <= rule["max"] else "불합격"
+    return "확인필요" if not math.isfinite(v) else "합격" if rule["min"] <= v <= rule["max"] else "불합격"
 
 def inspection_overall(details):
     verdicts = [d["verdict"] for d in details]
-    return "불합격" if any(v in ("불합격","확인필요") for v in verdicts) else "합격"
+    if not verdicts or any(v not in ("합격", "불합격") for v in verdicts):
+        return "판정보류"
+    return "불합격" if "불합격" in verdicts else "합격"
 
 def create_defect_from_inspection(inspection_id, item_code, item_name, qty, details, created_by=""):
     ng = [d for d in details if d.get("verdict") in ("불합격","확인필요")]
@@ -114,14 +117,16 @@ def extract_text_tesseract(uploaded_file):
     except Exception:
         return ""
 
-def best_effort_autofill(text):
-    nums = re.findall(r"[-+]?(?:\d+\.\d+|\d+)", (text or "").replace(",","."))
-    out = {r["key"]:"" for r in CHECK_RULES}
-    numeric_rules = [r for r in CHECK_RULES if r["kind"]=="range"]
-    for r, token in zip(numeric_rules, nums):
-        out[r["key"]] = token
-    if "양호" in (text or ""):
-        for r in CHECK_RULES:
-            if r["kind"]=="text_ok":
-                out[r["key"]] = "양호"
+def best_effort_autofill(text, rules=None):
+    # Only accept uniquely labelled lines with an explicit separator.
+    out = {}
+    for r in rules or CHECK_RULES:
+        pattern = r"^\s*" + re.escape(r["label"]) + r"\s*[:=]\s*(.*?)\s*$"
+        matches = re.findall(pattern, text or "", re.M | re.I)
+        if len(matches) == 1:
+            value = matches[0].strip()
+            if r.get("unit") and value.endswith(r["unit"]):
+                value = value[:-len(r["unit"])].strip()
+            if judge_value(r, value) in ("합격", "불합격"):
+                out[r["key"]] = value
     return out
