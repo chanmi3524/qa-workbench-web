@@ -1,6 +1,8 @@
 
 from __future__ import annotations
 import streamlit as st
+import calendar
+from html import escape
 
 def inject_css():
     st.markdown("""
@@ -103,6 +105,39 @@ def inject_css():
     section[data-testid="stSidebar"] svg { color: #eaf1f8 !important; }
     section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: .25rem !important; }
 
+    /* Native radio navigation: no filled Streamlit buttons in submenus. */
+    [data-testid="stSidebar"] [data-testid="stRadio"] label {
+        background: #17304f !important; color: #eaf1f8 !important;
+        width: 100% !important; padding: 8px 7px !important;
+        border-radius: 5px; min-height: 34px; cursor: pointer;
+    }
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:hover,
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
+        background: #2b5f99 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stRadio"] label p,
+    [data-testid="stSidebar"] [data-testid="stRadio"] label span { color: #fff !important; }
+    [data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] { gap: 2px !important; }
+    [data-testid="stSidebar"] [data-testid="stButton"] button,
+    [data-testid="stSidebar"] button[data-testid^="stBaseButton"] {
+        background: #17304f !important; color: #fff !important; width: 100% !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stButton"] button:hover,
+    [data-testid="stSidebar"] button[data-testid^="stBaseButton"]:hover { background: #2b5f99 !important; }
+    .qa-calendar-scroll { overflow-x:auto; }
+    .qa-calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap: 5px; min-width: 650px; }
+    .qa-cal-head { text-align:center; font-weight:700; color:#526780; padding:6px; }
+    .qa-cal-cell { height:116px; min-width:0; overflow:hidden; background:#fff; border:1px solid #d6e0eb; border-radius:5px; padding:6px; box-sizing:border-box; }
+    .qa-cal-cell.empty { background:#eaf0f6; }
+    .qa-cal-cell.today { border:2px solid #2f80ed; }
+    .qa-cal-day { font-weight:800; font-size:13px; margin-bottom:4px; color:#17304f; }
+    .qa-cal-event { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:11px; line-height:19px; padding:0 5px; margin:2px 0; border-radius:3px; background:#e8eef5; color:#344b67; }
+    .qa-cal-event.inspection { background:#dcecff; color:#174b85; }
+    .qa-cal-event.calibration { background:#fff0d8; color:#87520a; }
+    .qa-cal-event.delivery { background:#dff3e8; color:#176342; }
+    .qa-cal-event.private { background:#eee4fa; color:#613a91; }
+    .qa-cal-more { color:#546b86; font-size:10px; line-height:15px; }
+    .qa-cal-legend { display:flex; flex-wrap:wrap; gap:7px; margin:8px 0; }
     .sidebar-brand {
         display:flex;
         align-items:center;
@@ -275,3 +310,33 @@ def section_title(text, sub=None):
     st.markdown(f'<div class="section-title">{text}</div>', unsafe_allow_html=True)
     if sub:
         st.markdown(f'<div class="section-sub">{sub}</div>', unsafe_allow_html=True)
+
+
+def calendar_html(year, month, events, today):
+    """One CSS grid keeps all seven columns and week rows aligned."""
+    kinds = {"inspection":"검사", "calibration":"검교정", "delivery":"납품", "task":"공용 업무", "private":"개인"}
+    parts = ['<div class="qa-cal-legend">']
+    for kind, label in kinds.items():
+        parts.append(f'<span class="qa-cal-event {kind}">{label}</span>')
+    parts.append('</div><div class="qa-calendar-scroll"><div class="qa-calendar-grid">')
+    for label in ('월','화','수','목','금','토','일'):
+        parts.append(f'<div class="qa-cal-head">{label}</div>')
+    weeks = calendar.Calendar(firstweekday=0).monthdayscalendar(year, month)
+    for week in weeks:
+        for day in week:
+            if not day:
+                parts.append('<div class="qa-cal-cell empty"></div>')
+                continue
+            ds = f'{year:04d}-{month:02d}-{day:02d}'
+            cls = ' today' if ds == today.isoformat() else ''
+            parts.append(f'<div class="qa-cal-cell{cls}"><div class="qa-cal-day">{day}</div>')
+            rows = events.get(ds, [])
+            for kind, label in rows[:3]:
+                kind = kind if kind in kinds else 'task'
+                label = escape(str(label), quote=True)
+                parts.append(f'<div class="qa-cal-event {kind}" title="{label}">{label}</div>')
+            if len(rows)>3:
+                parts.append(f'<div class="qa-cal-more">+{len(rows)-3}건 더 있음</div>')
+            parts.append('</div>')
+    parts.append('</div></div>')
+    return ''.join(parts)

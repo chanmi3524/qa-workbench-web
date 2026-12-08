@@ -16,7 +16,7 @@ from services import (
     due_tasks, extract_text_tesseract, best_effort_autofill
 )
 from permissions import allowed, LABELS, DEFAULT, manage, workflow, edit_defect
-from ui import inject_css, metric, section_title
+from ui import inject_css, metric, section_title, calendar_html
 
 st.set_page_config(
     page_title="QA Workbench",
@@ -135,12 +135,18 @@ with st.sidebar:
     if st.button("⌂  대시보드", key="nav_home", use_container_width=True):
         st.session_state.page = "대시보드"
         st.rerun()
-    for group, targets in groups.items():
-        with st.expander(group, expanded=st.session_state.page in targets):
-            for target in targets:
-                if st.button(("●  " if st.session_state.page == target else "    ") + target, key=f"nav_{target}", use_container_width=True):
-                    st.session_state.page = target
-                    st.rerun()
+    def navigate(key):
+        selected = st.session_state.get(key)
+        if selected:
+            st.session_state.page = selected
+
+    for idx, (group, targets) in enumerate(groups.items()):
+        key = f"qa_nav_group_{idx}"
+        active = st.session_state.page in targets
+        st.session_state[key] = st.session_state.page if active else None
+        with st.expander(group, expanded=active):
+            st.radio(group, targets, index=None, key=key,
+                     label_visibility="collapsed", on_change=navigate, args=(key,))
 
     st.markdown(
         f'<div class="sidebar-user">{escape(user["display_name"])}<br>@{escape(user["username"])} · {user["role"]}</div>',
@@ -256,65 +262,57 @@ elif page == "대시보드":
         stats["불합격"] = (stats["result"] == "불합격").astype(int)
         st.caption("월별 검사 건수 기준 불합격률 (%) — 수량 기준과 다름")
         st.line_chart(stats.groupby("월")["불합격"].mean().mul(100))
-    left,right = st.columns([3.25,1.15], gap="medium")
-    with left:
-        st.markdown("### 업무 달력")
-        f1,f2,f3 = st.columns([1.1,1.1,1.5])
-        td = date.today()
-        with f1:
-            year = st.selectbox("연도", range(td.year-1,td.year+3), index=1, key="dy")
-        with f2:
-            month = st.selectbox("월", range(1,13), index=td.month-1, key="dm")
-        with f3:
-            cal_filter = st.selectbox("일정 표시", ["공용 + 내 개인","공용만","내 개인만"])
+    st.markdown("### 업무 달력")
+    f1,f2,f3 = st.columns([1.1,1.1,1.5])
+    td = date.today()
+    with f1:
+        year = st.selectbox("연도", range(td.year-1,td.year+3), index=1, key="dy")
+    with f2:
+        month = st.selectbox("월", range(1,13), index=td.month-1, key="dm")
+    with f3:
+        cal_filter = st.selectbox("일정 표시", ["공용 + 내 개인","공용만","내 개인만"])
 
-        task_rows = fetch_all(
-            visible_tasks_sql("AND status!='삭제' ORDER BY due_date,due_time"),
-            (user["id"],)
-        )
-        if cal_filter == "공용만":
-            task_rows = [t for t in task_rows if t.get("visibility") == "public"]
-        elif cal_filter == "내 개인만":
-            task_rows = [t for t in task_rows if t.get("visibility") == "private" and t.get("owner_user_id") == user["id"]]
+    task_rows = fetch_all(
+        visible_tasks_sql("AND status!='삭제' ORDER BY due_date,due_time"),
+        (user["id"],)
+    )
+    if cal_filter == "공용만":
+        task_rows = [t for t in task_rows if t.get("visibility") == "public"]
+    elif cal_filter == "내 개인만":
+        task_rows = [t for t in task_rows if t.get("visibility") == "private" and t.get("owner_user_id") == user["id"]]
 
-        events = {}
-        for t in task_rows:
-            if t["due_date"].startswith(f"{year:04d}-{month:02d}"):
-                icon = "👤" if t.get("visibility") == "private" else "🌐"
-                events.setdefault(t["due_date"],[]).append(
-                    f'{icon} {t["due_time"] or ""} [{t["category"]}] {t["title"]}'
+    events = {}
+    for t in task_rows:
+        if t["due_date"].startswith(f"{year:04d}-{month:02d}"):
+            kind = "private" if t.get("visibility") == "private" else "task"
+            if t.get("category") == "검사" and kind != "private": kind = "inspection"
+            if t.get("category") == "교정" and kind != "private": kind = "calibration"
+            events.setdefault(t["due_date"],[]).append(
+                (kind, f'{t["due_time"] or ""} [{t["category"]}] {t["title"]}'.strip())
+            )
+    if cal_filter != "내 개인만":
+        for d in fetch_all("SELECT * FROM deliveries"):
+            if d["due_date"].startswith(f"{year:04d}-{month:02d}"):
+                events.setdefault(d["due_date"],[]).append(
+                    ("delivery", f'[{d["item_code"]}] {d["item_name"]} · {d["process"]}')
                 )
-        if cal_filter != "내 개인만":
-            for d in fetch_all("SELECT * FROM deliveries"):
-                if d["due_date"].startswith(f"{year:04d}-{month:02d}"):
-                    events.setdefault(d["due_date"],[]).append(
-                        f'📦 [{d["item_code"]}] {d["item_name"]} · {d["process"]}'
-                    )
 
-        heads = st.columns(7)
-        for i,h in enumerate(["월","화","수","목","금","토","일"]):
-            heads[i].markdown(f"**{h}**")
-        for week in calendar.Calendar().monthdayscalendar(year,month):
-            cols = st.columns(7)
-            for i,day in enumerate(week):
-                with cols[i]:
-                    if day == 0:
-                        st.markdown('<div class="calendar-cell"></div>', unsafe_allow_html=True)
-                    else:
-                        ds = f"{year:04d}-{month:02d}-{day:02d}"
-                        body = "<br>".join(escape(x) for x in events.get(ds,[])[:4])
-                        st.markdown(
-                            f'<div class="calendar-cell"><div class="calendar-day">{day}</div>{body}</div>',
-                            unsafe_allow_html=True
-                        )
-
-    with right:
+    st.markdown(calendar_html(year, month, events, td), unsafe_allow_html=True)
+    dates = [f"{year:04d}-{month:02d}-{day:02d}" for day in range(1, calendar.monthrange(year, month)[1]+1)]
+    selected_day = st.selectbox("날짜별 전체 일정 보기", dates, index=td.day-1 if (year,month)==(td.year,td.month) else 0, key=f"calendar_detail_{year}_{month}")
+    if events.get(selected_day):
+        st.dataframe(pd.DataFrame([{"구분": {"private":"개인", "task":"공용", "inspection":"검사", "calibration":"검교정", "delivery":"납품"}[kind], "일정": label} for kind,label in events[selected_day]]), hide_index=True, use_container_width=True)
+    else:
+        st.caption("선택한 날짜에 등록된 일정이 없습니다.")
+    left, right = st.columns(2)
+    with left:
         st.markdown("### 최근 불량 / 조치 현황")
         st.dataframe(pd.DataFrame(fetch_all("""
             SELECT defect_date,item_code,item_name,issue,status
             FROM defects ORDER BY id DESC LIMIT 6
         """)), use_container_width=True, hide_index=True, height=250)
 
+    with right:
         st.markdown("### 다가오는 일정 · 할일")
         upcoming = fetch_all(
             visible_tasks_sql("AND status!='완료' ORDER BY due_date,due_time LIMIT 8"),
@@ -330,6 +328,7 @@ elif page == "대시보드":
             })
         st.dataframe(pd.DataFrame(up_display), use_container_width=True, hide_index=True, height=220)
 
+    with left:
         st.markdown("### 최근 활동")
         recent = fetch_all("""
             SELECT created_at,display_name,action,summary
