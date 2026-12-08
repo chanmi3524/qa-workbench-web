@@ -12,22 +12,22 @@ def inject_css():
     /* 전체 PC 캔버스 고정 */
     .stApp {
         background: #f3f6fa;
-        min-width: 1280px !important;
+        min-width: 0 !important;
     }
     [data-testid="stAppViewContainer"] {
-        min-width: 1280px !important;
+        min-width: 0 !important;
         overflow-x: auto !important;
     }
     .block-container {
         max-width: none !important;
-        min-width: 1060px !important;
+        min-width: 0 !important;
         padding-top: 0.7rem !important;
         padding-left: 1rem !important;
         padding-right: 1rem !important;
         padding-bottom: 1.3rem !important;
     }
     [data-testid="stHorizontalBlock"] {
-        flex-wrap: nowrap !important;
+        flex-wrap: wrap !important;
     }
 
     /* Streamlit 기본 여백/메뉴 정리 */
@@ -40,14 +40,14 @@ def inject_css():
 
     /* 실제 사이드바 */
     section[data-testid="stSidebar"] {
-        width: 185px !important;
-        min-width: 185px !important;
-        max-width: 185px !important;
+        width: 220px !important;
+        min-width: 220px !important;
+        max-width: 220px !important;
         background: #17304f !important;
         border-right: 0 !important;
     }
     section[data-testid="stSidebar"] > div {
-        width: 185px !important;
+        width: 220px !important;
         background: #17304f !important;
         padding-top: 14px !important;
     }
@@ -222,11 +222,11 @@ def inject_css():
             display:block !important;
             transform:none !important;
             visibility:visible !important;
-            width:185px !important;
-            min-width:185px !important;
+            width:220px !important;
+            min-width:220px !important;
         }
         section[data-testid="stSidebar"] > div {
-            width:185px !important;
+            width:220px !important;
         }
     }
     </style>

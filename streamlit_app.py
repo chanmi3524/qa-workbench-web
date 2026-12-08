@@ -15,6 +15,7 @@ from services import (
     create_defect_from_inspection, delivery_urgency, monthly_demand_map,
     due_tasks, extract_text_tesseract, best_effort_autofill
 )
+from permissions import allowed, LABELS, DEFAULT, manage, workflow, edit_defect
 from ui import inject_css, metric, section_title
 
 st.set_page_config(
@@ -126,31 +127,24 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    nav = [
-        ("⌂  대시보드","대시보드"),
-        ("▣  검사관리","검사관리"),
-        ("△  불량관리","불량관리"),
-        ("▦  일정 · 할일","일정 · 할일"),
-        ("■  납품일정","납품일정"),
-        ("◇  ERP / BOM","ERP / BOM"),
-        ("☷  활동 이력","활동 이력"),
-    ]
-    nav += [("검사 기준서", "검사 기준서"), ("검교정 관리", "검교정 관리"), ("제품 추적", "제품 추적"), ("통합 검색", "통합 검색")]
-    if user["role"] == "admin":
-        nav.append(("관리자 · 백업", "관리자 · 백업"))
-    for label, target in nav:
-        if st.button(label, key=f"nav_{target}", use_container_width=True):
-            st.session_state.page = target
-            st.rerun()
+    groups = {'품질관리': ['검사관리', '불량관리', '검사 기준서', '검교정 관리'], '업무관리': ['일정 · 할일', '납품일정'], '자재관리': ['ERP / BOM'], '이력 조회': ['통합 검색', '제품 추적', '활동 이력'], '시스템': ['사용자 설정', '관리자 · 백업']}
+    if user["role"] != "admin":
+        groups["시스템"].remove("관리자 · 백업")
+    if st.button("⌂  대시보드", key="nav_home", use_container_width=True):
+        st.session_state.page = "대시보드"
+        st.rerun()
+    for group, targets in groups.items():
+        with st.expander(group, expanded=st.session_state.page in targets):
+            for target in targets:
+                if st.button(("●  " if st.session_state.page == target else "    ") + target, key=f"nav_{target}", use_container_width=True):
+                    st.session_state.page = target
+                    st.rerun()
 
     st.markdown(
         f'<div class="sidebar-user">{escape(user["display_name"])}<br>@{escape(user["username"])} · {user["role"]}</div>',
         unsafe_allow_html=True
     )
 
-    if st.button("⚙  사용자 설정", use_container_width=True):
-        st.session_state.page = "사용자 설정"
-        st.rerun()
     if st.button("↪  로그아웃", use_container_width=True):
         audit("로그아웃", "사용자", user["id"], "QA Workbench 로그아웃")
         st.session_state.clear()
@@ -160,12 +154,44 @@ with st.sidebar:
 st.markdown(f"""
 <div class="qa-topbar">
   <div class="qa-brand">QA Workbench</div>
-  <div class="qa-search">통합 검색은 왼쪽 메뉴에서 이용하세요</div>
+  <div class="qa-search">이력 조회 → 통합 검색</div>
   <div class="qa-user-top">{escape(user["display_name"])} · @{escape(user["username"])}</div>
 </div>
 """, unsafe_allow_html=True)
 
+# Assistant is accessible without adding a sidebar menu.
+from assistant import answer, QUESTIONS
+@st.dialog("QA Assistant · 내부 데이터 분석")
+def assistant_dialog():
+    st.caption("규칙 기반 분석 · 외부 API 미사용 · 조회 전용")
+    preset=st.selectbox("추천 질문", QUESTIONS, key="qa_assist_preset")
+    with st.form("qa_assist_form"):
+        custom=st.text_input("직접 질문 (비워두면 추천 질문 사용)")
+        submitted=st.form_submit_button("분석하기", type="primary")
+    if submitted:
+        try:
+            result=answer(user['id'], custom or preset)
+            st.text(result)
+            st.download_button("분석 결과 저장",result,"qa_analysis.txt",key="qa_assist_download")
+        except ValueError:
+            st.warning("접근 권한이 없습니다.")
+    st.caption("분석 결과는 참고용이며 검사 승인 및 불량 종결은 수행하지 않습니다.")
+_, assist_col = st.columns([5,1])
+with assist_col:
+    if st.button("✦ QA Assistant",key="qa_assist_open",use_container_width=True):
+        assistant_dialog()
+
 page = st.session_state.page
+page_permissions = {'검사관리':'view','불량관리':'view','검사 기준서':'view','검교정 관리':'view','제품 추적':'view','통합 검색':'view','활동 이력':'view','대시보드':'view','일정 · 할일':'schedule','납품일정':'delivery','ERP / BOM':'view'}
+if page in page_permissions and not allowed(user,page_permissions[page]):
+    st.warning('이 메뉴에 대한 권한이 없습니다.'); st.stop()
+def require(key):
+    if not allowed(get_user(user['id']),key):
+        st.error('권한이 없습니다.'); st.stop()
+def run_workflow(kind,i,op,reason=''):
+    try:
+        workflow(user['id'],kind,i,op,reason); st.rerun()
+    except ValueError as e: st.error(str(e))
 
 for task in due_tasks(user["id"])[:3]:
     scope = "개인" if task.get("visibility") == "private" else "공용"
@@ -317,7 +343,7 @@ elif page == "검사관리":
     with tab1:
         rows = fetch_all("""
             SELECT id,inspection_date,inspection_type,item_code,item_name,supplier,lot,
-                   qty,sample_qty,result,note,created_by,updated_by
+                   qty,sample_qty,result,note,created_by,updated_by,approval_status,reviewed_by,approved_by,approved_at
             FROM inspections ORDER BY id DESC
         """)
         if rows:
@@ -327,7 +353,17 @@ elif page == "검사관리":
                 return [f"background-color:{c}"]*len(r)
             st.dataframe(df.style.apply(sty,axis=1), use_container_width=True, hide_index=True)
 
+        if rows and allowed(user,'approve'):
+            iid=st.selectbox('검토 / 승인 대상',[r['id'] for r in rows]); rec=next(r for r in rows if r['id']==iid)
+            st.write('승인 상태: '+rec['approval_status'])
+            reason=st.text_input('반려 / 승인 취소 사유')
+            if rec['approval_status']=='승인대기' and st.button('검토 완료'): run_workflow('inspection',iid,'review')
+            if rec['approval_status']=='검토완료':
+                if st.button('최종 승인'): run_workflow('inspection',iid,'approve')
+                if st.button('반려'): run_workflow('inspection',iid,'return',reason)
+            if rec['approval_status']=='승인완료' and st.button('승인 취소 / 잠금 해제'): run_workflow('inspection',iid,'reopen',reason)
     with tab2:
+        if not allowed(user,'inspection'): st.info('검사 등록 권한 없음'); st.stop()
         a,b,c = st.columns(3)
         d = a.date_input("검사일", date.today())
         typ = b.selectbox("검사구분", ["입고검사","공정검사","출하검사","기타"])
@@ -382,6 +418,7 @@ elif page == "검사관리":
         note = st.text_input("특이사항")
         confirmed = st.checkbox("측정값 및 검사 기준서를 직접 확인했습니다.")
         if st.button("검사 기록 저장", type="primary", use_container_width=True):
+            require("inspection")
             if not (standards and code.strip() and item.strip() and equipment_id and confirmed and 0 < sample <= qty and float(qty).is_integer() and float(sample).is_integer() and overall != "판정보류" and ((overall == "합격" and ng_qty == 0) or (overall == "불합격" and 0 < ng_qty <= sample))):
                 st.error("기준서·계측기·필수 정보·정수 수량·불량수량·측정값 확인이 필요합니다.")
                 st.stop()
@@ -417,7 +454,8 @@ elif page == "불량관리":
         item = b.text_input("품명", key="dn")
         q = c.number_input("수량", 0.0, key="dq")
         issue = st.text_input("불량현상")
-        if st.button("불량 등록"):
+        if st.button("불량 등록",disabled=not allowed(user,"defect")):
+            require("defect")
             did = execute("""INSERT INTO defects(
                 defect_date,source,item_code,item_name,issue,qty,status,created_by,updated_by
             ) VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -428,27 +466,24 @@ elif page == "불량관리":
     if rows:
         sid = st.selectbox("조치할 불량", [r["id"] for r in rows])
         rec = fetch_one("SELECT * FROM defects WHERE id=?", (sid,))
-        a,b,c = st.columns(3)
-        statuses = ["접수","원인분석","조치중","확인대기","완료"]
-        status = a.selectbox(
-            "상태", statuses,
-            index=statuses.index(rec["status"]) if rec["status"] in statuses else 0
-        )
-        owner = b.text_input("담당/부서", value=rec["owner"] or "")
-        due = c.text_input("조치기한", value=rec["due_date"] or "")
-        action = st.text_area("조치내용", value=rec["action"] or "")
-        if st.button("조치사항 저장", type="primary"):
-            if status == "완료" and (user["role"] != "admin" or not action.strip()):
-                st.error("종결은 조치내용을 작성한 뒤 관리자만 가능합니다.")
-                st.stop()
-            before = rec["status"]
-            execute(
-                "UPDATE defects SET status=?,owner=?,due_date=?,action=?,updated_by=? WHERE id=?",
-                (status,owner,due,action,actor_name(),sid)
-            )
-            execute("INSERT INTO defect_history(defect_id,created_at,actor,status,action) VALUES(?,?,?,?,?)", (sid,datetime.now().isoformat(timespec="seconds"),actor_name(),status,action))
-            audit("수정", "불량", sid, f"상태 {before} → {status} / 조치내용 수정")
-            st.success("저장했습니다.")
+        locked=rec['status']=='완료'
+        st.write('상태: '+rec['status'])
+        if locked:
+            st.info('종결 기록 잠금 · '+(rec['closed_by'] or '기존 기록'))
+            if allowed(user,'close'):
+                reason=st.text_input('재개 사유')
+                if st.button('종결 취소 / 재개'): run_workflow('defect',sid,'reopen',reason)
+        else:
+            if allowed(user,'defect'):
+                statuses=['접수','원인분석','조치중','확인대기']
+                status=st.selectbox('상태',statuses,index=statuses.index(rec['status']) if rec['status'] in statuses else 0)
+                owner=st.text_input('담당/부서',value=rec['owner'] or '')
+                due=st.text_input('조치기한',value=rec['due_date'] or '')
+                action=st.text_area('조치내용',value=rec['action'] or '')
+                if st.button('조치사항 저장',type='primary'):
+                    try: edit_defect(user['id'],sid,status,owner,due,action); st.rerun()
+                    except ValueError as e: st.error(str(e))
+            if allowed(user,'close') and rec['status']=='확인대기' and st.button('최종 종결'): run_workflow('defect',sid,'approve')
 
         st.dataframe(pd.DataFrame(fetch_all("SELECT * FROM defect_history WHERE defect_id=? ORDER BY id DESC",(sid,))),hide_index=True)
 
@@ -515,7 +550,7 @@ elif page == "일정 · 할일":
                 st.rerun()
 
     own_rows = [r for r in rows if r.get("owner_user_id") == user["id"]]
-    public_rows = [r for r in rows if r.get("visibility") == "public" and user["role"] == "admin"]
+    public_rows = [r for r in rows if r.get("visibility") == "public" and allowed(user,"shared")]
     manageable = {r["id"]:r for r in (own_rows + public_rows)}
     if manageable:
         st.markdown("#### 일정 수정 / 완료 / 삭제")
@@ -694,12 +729,13 @@ elif page == "활동 이력":
 elif page == "검사 기준서":
     section_title("품목별 검사 기준서", "개정별 기준을 보존합니다. 기존 개정은 덮어쓰지 않습니다.")
     st.dataframe(pd.DataFrame(fetch_all("SELECT item_code,rev FROM standards ORDER BY item_code,rev")),hide_index=True)
-    if user["role"] == "admin":
+    if allowed(user,"standard"):
         code = st.text_input("품번")
         rev = st.text_input("개정번호")
         st.caption("아래 예시를 실제 승인된 가상 과제 기준에 맞게 수정하세요.")
         data = st.data_editor(pd.DataFrame(CHECK_RULES),num_rows="dynamic",hide_index=True)
         if st.button("신규 개정 등록"):
+            require("standard")
             try:
                 import math
                 rules = data.to_dict("records")
@@ -726,11 +762,12 @@ elif page == "검교정 관리":
         days = (date.fromisoformat(r['due'])-date.today()).days
         r['잔여일'] = days; r['상태'] = '만료' if days<0 else '임박' if days<=30 else '정상'
     st.dataframe(pd.DataFrame(rows),hide_index=True)
-    if user['role']=='admin':
+    if allowed(user,'equipment'):
         with st.form('equip'):
             code=st.text_input('관리번호');name=st.text_input('장비명');serial=st.text_input('S/N')
             cal=st.date_input('교정일');due=st.date_input('차기 교정일',date.today()+timedelta(days=365))
             if st.form_submit_button('등록 / 갱신'):
+                require('equipment')
                 if not code.strip() or not name.strip() or not cal<=date.today() or due<cal: st.error('장비 정보와 날짜를 확인하세요.')
                 else:
                     execute('INSERT INTO equipment(code,name,serial,calibrated,due) VALUES(?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET name=excluded.name,serial=excluded.serial,calibrated=excluded.calibrated,due=excluded.due',(code.strip(),name,serial,str(cal),str(due)))
@@ -756,3 +793,15 @@ elif page == '관리자 · 백업':
     if st.button('일관된 DB 백업 생성'):
         st.download_button('SQLite 백업 내려받기',backup_bytes(),f'qa_{datetime.now():%Y%m%d_%H%M%S}.db','application/octet-stream')
     st.dataframe(pd.DataFrame(fetch_all('SELECT id,username,display_name,role,active FROM users')),hide_index=True)
+
+    members=fetch_all('SELECT id,username,display_name,role,active,permissions_json FROM users WHERE id!=?',(user['id'],))
+    if members:
+        target=st.selectbox('권한 설정 대상',[m['id'] for m in members],format_func=lambda i:next(m['username'] for m in members if m['id']==i))
+        m=next(m for m in members if m['id']==target)
+        role=st.selectbox('역할',['user','manager','admin'],index=['user','manager','admin'].index(m['role']),key=f'role_{target}')
+        active=st.checkbox('계정 활성화',bool(m['active']),key=f'active_{target}')
+        defaults=DEFAULT[role] if role!=m['role'] or m['permissions_json'] is None else set(json.loads(m['permissions_json']))
+        keys=[k for k,v in LABELS.items() if k!='backup' and st.checkbox(v,k in defaults,key=f'perm_{target}_{role}_{k}',disabled=role=='admin')]
+        if st.button('권한 저장'):
+            try: manage(user['id'],target,role,active,keys); st.success('저장 완료'); st.rerun()
+            except ValueError as e: st.error(str(e))

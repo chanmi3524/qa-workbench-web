@@ -159,6 +159,11 @@ def init_db():
     CREATE TABLE IF NOT EXISTS equipment(code TEXT PRIMARY KEY, name TEXT NOT NULL, serial TEXT, calibrated TEXT, due TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS defect_history(id INTEGER PRIMARY KEY AUTOINCREMENT, defect_id INTEGER NOT NULL, created_at TEXT, actor TEXT, status TEXT, action TEXT);
     """)
+    _add_column(cur, "users", "permissions_json TEXT")
+    for definition in ("approval_status TEXT DEFAULT '승인대기'", "reviewed_by TEXT DEFAULT ''", "approved_by TEXT DEFAULT ''", "approved_at TEXT DEFAULT ''"):
+        _add_column(cur, "inspections", definition)
+    for definition in ("closed_by TEXT DEFAULT ''", "closed_at TEXT DEFAULT ''"):
+        _add_column(cur, "defects", definition)
     # Legacy tasks become shared/public.
     cur.execute("UPDATE tasks SET visibility='public' WHERE visibility IS NULL OR visibility=''")
 
@@ -259,7 +264,7 @@ def verify_user(username, password):
     return None
 
 def get_user(user_id):
-    return fetch_one("SELECT id,username,display_name,role,active,created_at FROM users WHERE id=?", (user_id,))
+    return fetch_one("SELECT id,username,display_name,role,active,created_at,permissions_json FROM users WHERE id=?", (user_id,))
 
 def change_password(user_id, old_password, new_password):
     user = fetch_one("SELECT * FROM users WHERE id=? AND active=1", (user_id,))
