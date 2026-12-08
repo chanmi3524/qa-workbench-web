@@ -7,7 +7,12 @@ import hmac
 from pathlib import Path
 from datetime import date, timedelta, datetime
 
-DB_PATH = Path(os.environ.get("QA_DB_PATH", str(Path(__file__).resolve().parent / "qa_workbench.db")))
+# This distribution is a separate presentation build, not the production app.
+import shutil
+ROOT = Path(__file__).resolve().parent
+DB_PATH = Path(os.environ.get("QA_DB_PATH", str(ROOT / "qa_presentation.db")))
+if not os.environ.get("QA_DB_PATH") and not DB_PATH.exists():
+    shutil.copyfile(ROOT / "demo_template.db", DB_PATH)
 
 def connect():
     con = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)

@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from db import (
-    init_db, fetch_all, fetch_one, execute,
+    init_db, fetch_all, fetch_one, execute, DB_PATH,
     create_user, verify_user, change_password, update_display_name, log_action, get_user, backup_bytes
 )
 from services import (
@@ -26,6 +26,8 @@ st.set_page_config(
 )
 init_db()
 inject_css()
+if DB_PATH.name == "qa_presentation.db":
+    st.caption("발표용 DEMO · 모든 품질 및 업무 기록은 가상 데이터입니다.")
 
 if "user" not in st.session_state:
     st.session_state.user = None
@@ -353,6 +355,9 @@ elif page == "검사관리":
                 return [f"background-color:{c}"]*len(r)
             st.dataframe(df.style.apply(sty,axis=1), use_container_width=True, hide_index=True)
 
+        else:
+            st.info("등록된 검사 이력이 없습니다. 검사 등록 탭에서 새 기록을 추가할 수 있습니다.")
+
         if rows and allowed(user,'approve'):
             iid=st.selectbox('검토 / 승인 대상',[r['id'] for r in rows]); rec=next(r for r in rows if r['id']==iid)
             st.write('승인 상태: '+rec['approval_status'])
@@ -518,7 +523,10 @@ elif page == "일정 · 할일":
             "상태":r["status"],
             "메모":r.get("note") or "",
         })
-    st.dataframe(pd.DataFrame(display), use_container_width=True, hide_index=True)
+    if display:
+        st.dataframe(pd.DataFrame(display), use_container_width=True, hide_index=True)
+    else:
+        st.info("현재 선택한 범위에 일정이 없습니다. 공용 일정 또는 새 일정 등록을 확인하세요.")
 
     with st.expander("새 일정 등록", expanded=True):
         with st.form("task_form", clear_on_submit=True):

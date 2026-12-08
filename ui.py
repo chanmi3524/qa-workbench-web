@@ -74,6 +74,35 @@ def inject_css():
         color: white !important;
     }
 
+    /* Explicit sidebar states for current and older Streamlit DOM versions. */
+    section[data-testid="stSidebar"] [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
+    section[data-testid="stSidebar"] [data-testid="stExpander"],
+    section[data-testid="stSidebar"] details,
+    section[data-testid="stSidebar"] details > div,
+    section[data-testid="stSidebar"] summary {
+        background: #17304f !important;
+        color: #eaf1f8 !important;
+        border-color: #4a6480 !important;
+    }
+    section[data-testid="stSidebar"] details[open] > summary,
+    section[data-testid="stSidebar"] summary:hover { background: #24476c !important; }
+    section[data-testid="stSidebar"] button:not([data-testid="stSidebarCollapseButton"]) {
+        background: #17304f !important;
+        color: #eaf1f8 !important;
+        width: 100% !important;
+        border: 0 !important;
+        justify-content: flex-start !important;
+        min-height: 36px !important;
+        padding: 6px 10px !important;
+        box-shadow: none !important;
+    }
+    section[data-testid="stSidebar"] button:hover,
+    section[data-testid="stSidebar"] button:focus-visible { background: #2b5f99 !important; }
+    section[data-testid="stSidebar"] button *,
+    section[data-testid="stSidebar"] summary * { color: #eaf1f8 !important; }
+    section[data-testid="stSidebar"] svg { color: #eaf1f8 !important; }
+    section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: .25rem !important; }
+
     .sidebar-brand {
         display:flex;
         align-items:center;
